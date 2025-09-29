@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebRTC 摄像头接入</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f0f0f0;
+        }
+
+        .container {
+            background-color: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+
+        #videoContainer {
+            text-align: center;
+            margin: 20px 0;
+        }
+
+        video {
+            width: 100%;
+            max-width: 640px;
+            height: auto;
+            border: 2px solid #ddd;
+            border-radius: 8px;
+            background-color: #000;
+        }
+
+        .controls {
+            text-align: center;
+            margin: 20px 0;
+        }
+
+        button {
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin: 0 10px;
+            transition: background-color 0.3s;
+        }
+
+        button:hover {
+            background-color: #45a049;
+        }
+
+        button:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+
+        #stopBtn {
+            background-color: #f44336;
+        }
+
+        #stopBtn:hover {
+            background-color: #da190b;
+        }
+
+        .error {
+            color: #f44336;
+            text-align: center;
+            margin: 10px 0;
+            font-weight: bold;
+        }
+
+        .info {
+            text-align: center;
+            color: #666;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>WebRTC 摄像头接入示例</h1>
+
+        <div id="videoContainer">
+            <video id="videoElement" autoplay playsinline></video>
+        </div>
+
+        <div class="controls">
+            <button id="startBtn" onclick="startCamera()">开启摄像头</button>
+            <button id="stopBtn" onclick="stopCamera()" disabled>关闭摄像头</button>
+        </div>
+
+        <div id="errorMsg" class="error"></div>
+        <div id="infoMsg" class="info">点击"开启摄像头"按钮来访问您的摄像头</div>
+    </div>
+
+    <script>
+        let stream = null;
+        const video = document.getElementById('videoElement');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const errorMsg = document.getElementById('errorMsg');
+        const infoMsg = document.getElementById('infoMsg');
+
+        // 开启摄像头
+        async function startCamera() {
+            try {
+                // 清除错误信息
+                errorMsg.textContent = '';
+                infoMsg.textContent = '正在请求摄像头权限...';
+
+                // 请求摄像头权限
+                const constraints = {
+                    video: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        facingMode: 'user' // 'user' 为前置摄像头，'environment' 为后置摄像头
+                    },
+                    audio: false // 如果需要音频，设置为 true
+                };
+
+                stream = await navigator.mediaDevices.getUserMedia(constraints);
+
+                // 将视频流绑定到 video 元素
+                video.srcObject = stream;
+
+                // 更新按钮状态
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+
+                // 获取视频轨道信息
+                const videoTrack = stream.getVideoTracks()[0];
+                const settings = videoTrack.getSettings();
+                infoMsg.textContent = `摄像头已开启 - 分辨率: ${settings.width}x${settings.height}`;
+
+            } catch (error) {
+                console.error('访问摄像头失败:', error);
+
+                // 显示错误信息
+                if (error.name === 'NotAllowedError') {
+                    errorMsg.textContent = '摄像头访问被拒绝。请检查浏览器权限设置。';
+                } else if (error.name === 'NotFoundError') {
+                    errorMsg.textContent = '未找到摄像头设备。';
+                } else if (error.name === 'NotReadableError') {
+                    errorMsg.textContent = '摄像头被其他应用程序占用。';
+                } else {
+                    errorMsg.textContent = `错误: ${error.message}`;
+                }
+
+                infoMsg.textContent = '';
+            }
+        }
+
+        // 关闭摄像头
+        function stopCamera() {
+            if (stream) {
+                // 停止所有视频轨道
+                stream.getTracks().forEach(track => {
+                    track.stop();
+                });
+
+                // 清除 video 元素的源
+                video.srcObject = null;
+                stream = null;
+
+                // 更新按钮状态
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+
+                // 更新信息
+                infoMsg.textContent = '摄像头已关闭';
+            }
+        }
+
+        // 检查浏览器是否支持 getUserMedia
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            errorMsg.textContent = '您的浏览器不支持 WebRTC。请使用现代浏览器如 Chrome、Firefox 或 Safari。';
+            startBtn.disabled = true;
+        }
+
+        // 页面关闭时释放摄像头
+        window.addEventListener('beforeunload', () => {
+            stopCamera();
+        });
+    </script>
+</body>
+</html>

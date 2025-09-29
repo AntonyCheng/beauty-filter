@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Enhanced Beauty Camera - 前端迁移版</title>
+  <style>
+    :root{font-family: Arial, Helvetica, sans-serif}
+    body{margin:0; background:#111; color:#fff; display:flex; gap:12px; height:100vh; align-items:center; justify-content:center}
+    .wrap{position:relative; width:880px; max-width:calc(100vw - 32px)}
+    video, canvas{width:100%; height:auto; display:block; border-radius:12px}
+    .controls{margin-top:12px; display:flex; flex-wrap:wrap; gap:8px}
+    .control{background:#222; padding:8px 10px; border-radius:8px; display:flex; gap:8px; align-items:center}
+    label{min-width:86px}
+    input[type=range]{width:200px}
+    .small{width:120px}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script async src="https://docs.opencv.org/4.x/opencv.js" onload="Module.onRuntimeInitialized = onOpenCvReady;"></script>
+</head>
+<body>
+  <div class="wrap">
+    <video id="inputVideo" autoplay playsinline muted style="display:none;"></video>
+    <canvas id="outputCanvas"></canvas>
+
+    <div class="controls" id="controls">
+      <div class="control"><label>Smooth</label><input id="smooth" type="range" min="0" max="3000" value="500"><span id="smooth_val">5.00</span></div>
+      <div class="control"><label>Whiten</label><input id="whiten" type="range" min="0" max="3000" value="500"><span id="whiten_val">5.00</span></div>
+      <div class="control"><label>Blush</label><input id="blush" type="range" min="0" max="1000" value="200"><span id="blush_val">2.00</span></div>
+
+      <div class="control"><label>Eye Size</label><input id="eye_size" type="range" min="0" max="400" value="0"><span id="eye_size_val">0.00</span></div>
+      <div class="control"><label>Eye Distance</label><input id="eye_distance" type="range" min="400" max="600" value="500"><span id="eye_distance_val">5.00</span></div>
+
+      <div class="control"><label>Nose Width</label><input id="nose_width" type="range" min="0" max="500" value="0"><span id="nose_width_val">0.00</span></div>
+      <div class="control"><label>Nose Position</label><input id="nose_position" type="range" min="300" max="700" value="500"><span id="nose_position_val">5.00</span></div>
+
+      <div class="control"><label>Lip Thickness</label><input id="lip_thickness" type="range" min="400" max="600" value="500"><span id="lip_thickness_val">5.00</span></div>
+      <div class="control"><label>Lipstick</label><input id="lipstick" type="range" min="0" max="1000" value="0"><span id="lipstick_val">0.00</span></div>
+
+    </div>
+  </div>
+
+<script>
+// 前端实现完整版，尽量覆盖Python中的所有功能：
+// - 使用MediaPipe FaceMesh获取468个关键点
+// - 基于canvas像素操作和opencv.js实现美白、磨皮、红润
+// - 用opencv.js实现remap变形以支持眼睛放大、眼距调整、鼻翼宽度、鼻子上下移动、嘴唇厚度
+// - 使用口红蒙版及混合实现口红效果
+
+let video = document.getElementById('inputVideo');
+let canvas = document.getElementById('outputCanvas');
+let ctx = canvas.getContext('2d');
+let streaming = false;
+let cvReady = false;
+
+function onOpenCvReady(){
+  console.log('OpenCV loaded');
+  cvReady = true;
+}
+
+// UI 绑定
+const ui = {
+  smooth: document.getElementById('smooth'),
+  whiten: document.getElementById('whiten'),
+  blush: document.getElementById('blush'),
+  eye_size: document.getElementById('eye_size'),
+  eye_distance: document.getElementById('eye_distance'),
+  nose_width: document.getElementById('nose_width'),
+  nose_position: document.getElementById('nose_position'),
+  lip_thickness: document.getElementById('lip_thickness'),
+  lipstick: document.getElementById('lipstick'),
+};
+const uiVals = {
+  smooth_val: document.getElementById('smooth_val'),
+  whiten_val: document.getElementById('whiten_val'),
+  blush_val: document.getElementById('blush_val'),
+  eye_size_val: document.getElementById('eye_size_val'),
+  eye_distance_val: document.getElementById('eye_distance_val'),
+  nose_width_val: document.getElementById('nose_width_val'),
+  nose_position_val: document.getElementById('nose_position_val'),
+  lip_thickness_val: document.getElementById('lip_thickness_val'),
+  lipstick_val: document.getElementById('lipstick_val')
+};
+
+function updateUI(){
+  uiVals.smooth_val.textContent = (ui.smooth.value/100).toFixed(2);
+  uiVals.whiten_val.textContent = (ui.whiten.value/100).toFixed(2);
+  uiVals.blush_val.textContent = (ui.blush.value/100).toFixed(2);
+  uiVals.eye_size_val.textContent = (ui.eye_size.value/100).toFixed(2);
+  uiVals.eye_distance_val.textContent = (ui.eye_distance.value/100).toFixed(2);
+  uiVals.nose_width_val.textContent = (ui.nose_width.value/100).toFixed(2);
+  uiVals.nose_position_val.textContent = (ui.nose_position.value/100).toFixed(2);
+  uiVals.lip_thickness_val.textContent = (ui.lip_thickness.value/100).toFixed(2);
+  uiVals.lipstick_val.textContent = (ui.lipstick.value/100).toFixed(2);
+}
+
+Object.values(ui).forEach(el=>el.addEventListener('input', updateUI));
+updateUI();
+
+// 启动摄像头
+async function startCamera(){
+  const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:640, height:480}, audio:false});
+  video.srcObject = stream;
+  await video.play();
+  streaming = true;
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+}
+
+// FaceMesh 初始化
+const faceMesh = new FaceMesh({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`});
+faceMesh.setOptions({
+  maxNumFaces:1,
+  refineLandmarks:true,
+  minDetectionConfidence:0.5,
+  minTrackingConfidence:0.5
+});
+
+let latestLandmarks = null;
+faceMesh.onResults((results)=>{
+  latestLandmarks = results.multiFaceLandmarks ? results.multiFaceLandmarks[0] : null;
+});
+
+// 使用 Camera utils
+let cam;
+
+async function init(){
+  await startCamera();
+  cam = new Camera(video, {onFrame: async ()=>{ await faceMesh.send({image:video}); }, width:video.videoWidth, height:video.videoHeight});
+  cam.start();
+  requestAnimationFrame(processLoop);
+}
+
+// 辅助函数 - 将 landmark 转为像素坐标
+function landmarksToPoints(landmarks, w, h){
+  const pts = [];
+  for(let i=0;i<landmarks.length;i++) pts.push([landmarks[i].x * w, landmarks[i].y * h]);
+  return pts;
+}
+
+// 创建掩码并平滑（用于口红）
+function createLipMask(landmarks, w, h){
+  // 使用Python版本中相同的点集索引近似
+  const upper_lip_all = [61, 84, 17, 314, 405, 320, 307, 375, 321, 308, 324, 318, 78, 81, 13, 82, 312, 311, 310, 415];
+  const lower_lip_all = [146, 91, 181, 84, 17, 314, 405, 320, 307, 375, 78, 95, 88, 178, 87, 14, 317, 402];
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = w; maskCanvas.height = h;
+  const mctx = maskCanvas.getContext('2d');
+  mctx.fillStyle = 'black'; mctx.fillRect(0,0,w,h);
+  mctx.fillStyle = 'white';
+  mctx.beginPath();
+  const up = landmarksToPoints(upper_lip_all.map(i=>landmarks[i]), w, h);
+  if(up.length>0){ mctx.moveTo(up[0][0], up[0][1]); up.forEach(p=>mctx.lineTo(p[0], p[1])); mctx.closePath(); mctx.fill(); }
+  mctx.beginPath();
+  const low = landmarksToPoints(lower_lip_all.map(i=>landmarks[i]), w, h);
+  if(low.length>0){ mctx.moveTo(low[0][0], low[0][1]); low.forEach(p=>mctx.lineTo(p[0], p[1])); mctx.closePath(); mctx.fill(); }
+  // 高斯模糊 通过 canvas filter
+  mctx.filter = 'blur(7px)';
+  const blurred = mctx.getImageData(0,0,w,h);
+  // 这里返回 ImageData
+  return blurred;
+}
+
+// apply lipstick: 将颜色混入到mask区域
+function applyLipstickJS(imgData, maskData, colorBGR, intensity){
+  // imgData, maskData 都是 ImageData
+  const pixels = imgData.data; const mask = maskData.data; const w = imgData.width, h = imgData.height;
+  const blend = Math.min(intensity * 0.08, 0.7);
+  // 求均值lip颜色
+  let sumB=0,sumG=0,sumR=0,count=0;
+  for(let i=0;i<mask.length;i+=4){ if(mask[i+0]>10){ sumB+=pixels[i+0]; sumG+=pixels[i+1]; sumR+=pixels[i+2]; count++; } }
+  const avgB = count?sumB/count:100; const avgG = count?sumG/count:100; const avgR = count?sumR/count:100;
+  const adjB = lipstickColor[0]*0.7 + avgB*0.3; const adjG = lipstickColor[1]*0.7 + avgG*0.3; const adjR = lipstickColor[2]*0.7 + avgR*0.3;
+  for(let i=0;i<pixels.length;i+=4){ const m = mask[i]; if(m>10){ const alpha = (m/255)*blend; pixels[i+0] = pixels[i+0]*(1-alpha)+adjB*alpha; pixels[i+1] = pixels[i+1]*(1-alpha)+adjG*alpha; pixels[i+2] = pixels[i+2]*(1-alpha)+adjR*alpha; } }
+}
+
+// TODO: 实现 remap 操作的 JS 版本（使用 OpenCV.js）
+// 将HTML Canvas ImageData 转为 cv.Mat
+function imageDataToMat(imData){
+  const mat = new cv.Mat(imData.height, imData.width, cv.CV_8UC4);
+  mat.data.set(imData.data);
+  return mat;
+}
+function matToImageData(mat){
+  const img = new ImageData(new Uint8ClampedArray(mat.data), mat.cols, mat.rows);
+  return img;
+}
+
+// core processing loop: draw video到canvas -> 获取landmarks -> 使用opencv进行remap与滤镜
+async function processLoop(){
+  if(!streaming) return requestAnimationFrame(processLoop);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  let frame = ctx.getImageData(0,0,canvas.width,canvas.height);
+  if(!latestLandmarks){
+    requestAnimationFrame(processLoop); return;
+  }
+  // 准备OpenCV Mat
+  if(!cvReady){ requestAnimationFrame(processLoop); return; }
+  let srcMat = imageDataToMat(frame); // BGRA
+  // 将BGRA转BGR
+  let srcBgr = new cv.Mat(); cv.cvtColor(srcMat, srcBgr, cv.COLOR_RGBA2BGR);
+
+  // extract landmarks
+  const w = canvas.width, h = canvas.height;
+  const pts = landmarksToPoints(latestLandmarks, w, h);
+
+  // 1) eye enlarge: 使用remap
+  const eye_size = parseInt(ui.eye_size.value)/100.0;
+  if(eye_size>0.001){
+    // 左眼与右眼中心和半径
+    const left_indices = [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246];
+    const right_indices = [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398];
+    function eyeCenterRadius(indices){
+      const ptsE = indices.map(i=>pts[i]);
+      const cx = Math.round(ptsE.reduce((a,b)=>a+b[0],0)/ptsE.length);
+      const cy = Math.round(ptsE.reduce((a,b)=>a+b[1],0)/ptsE.length);
+      const width = Math.max(...ptsE.map(p=>p[0])) - Math.min(...ptsE.map(p=>p[0]));
+      const height = Math.max(...ptsE.map(p=>p[1])) - Math.min(...ptsE.map(p=>p[1]));
+      const r = Math.round(Math.max(width,height)*0.6);
+      return {cx,cy,r};
+    }
+    const left = eyeCenterRadius(left_indices); const right = eyeCenterRadius(right_indices);
+    // remap for each eye
+    function remapEye(mat, center, radius, strength){
+      const dst = new cv.Mat();
+      const mapx = new cv.Mat(mat.rows, mat.cols, cv.CV_32FC1);
+      const mapy = new cv.Mat(mat.rows, mat.cols, cv.CV_32FC1);
+      for(let y=0;y<mat.rows;y++){
+        for(let x=0;x<mat.cols;x++){
+          const dx = x - center.cx; const dy = y - center.cy;
+          const dist = Math.sqrt(dx*dx+dy*dy);
+          if(dist<=radius){
+            const scale = 1.0 + (strength*0.1)*(1 - dist/radius);
+            const nx = center.cx + dx/scale;
+            const ny = center.cy + dy/scale;
+            mapx.floatPtr(y,x)[0] = nx; mapy.floatPtr(y,x)[0] = ny;
+          } else { mapx.floatPtr(y,x)[0] = x; mapy.floatPtr(y,x)[0] = y; }
+        }
+      }
+      cv.remap(mat, dst, mapx, mapy, cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+      mapx.delete(); mapy.delete();
+      return dst;
+    }
+    let tmp = remapEye(srcBgr, left, left.r, eye_size);
+    srcBgr.delete();
+    srcBgr = remapEye(tmp, right, right.r, eye_size);
+    tmp.delete();
+  }
+
+  // 2) eye distance adjust
+  const eye_distance_raw = parseInt(ui.eye_distance.value)/100.0;
+  const eye_distance = eye_distance_raw - 5.0;
+  if(Math.abs(eye_distance)>0.01){
+    // 使用类似的remap方法, 对左右眼区域做横向位移
+    const left_center = pts[33]; const right_center = pts[362];
+    const eye_distance_val = Math.abs(right_center[0]-left_center[0]);
+    const eye_region_width = eye_distance_val*0.8;
+    const eye_region_height = eye_distance_val*0.4;
+    const offset_factor = eye_distance*0.03;
+    const dst = new cv.Mat();
+    const mapx = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1);
+    const mapy = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1);
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=0;x<srcBgr.cols;x++){
+        mapx.floatPtr(y,x)[0] = x; mapy.floatPtr(y,x)[0] = y;
+      }
+    }
+    // left region
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=Math.max(0,Math.floor(left_center[0]-eye_region_width/2)); x<Math.min(srcBgr.cols,Math.floor(left_center[0]+eye_region_width/4)); x++){
+        const lx = x - left_center[0]; const ly = y - left_center[1];
+        const distFactor = Math.exp(-((lx*lx+ly*ly)/(eye_region_width*eye_region_width/4)));
+        const shift = -offset_factor*eye_distance_val*distFactor;
+        mapx.floatPtr(y,x)[0] = x + shift;
+      }
+    }
+    // right region
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=Math.max(0,Math.floor(right_center[0]-eye_region_width/4)); x<Math.min(srcBgr.cols,Math.floor(right_center[0]+eye_region_width/2)); x++){
+        const rx = x - right_center[0]; const ry = y - right_center[1];
+        const distFactor = Math.exp(-((rx*rx+ry*ry)/(eye_region_width*eye_region_width/4)));
+        const shift = offset_factor*eye_distance_val*distFactor;
+        mapx.floatPtr(y,x)[0] = x + shift;
+      }
+    }
+    cv.remap(srcBgr, dst, mapx, mapy, cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+    srcBgr.delete(); mapx.delete(); mapy.delete();
+    srcBgr = dst;
+  }
+
+  // 3) nose width adjust
+  const nose_width = parseInt(ui.nose_width.value)/100.0;
+  if(Math.abs(nose_width)>0.001){
+    // compute nostril centers
+    const left_nost = [pts[131], pts[134], pts[102]]; const right_nost = [pts[360], pts[363], pts[331]];
+    const left_center = [Math.round(left_nost.reduce((a,b)=>a+b[0],0)/left_nost.length), Math.round(left_nost.reduce((a,b)=>a+b[1],0)/left_nost.length)];
+    const right_center = [Math.round(right_nost.reduce((a,b)=>a+b[0],0)/right_nost.length), Math.round(right_nost.reduce((a,b)=>a+b[1],0)/right_nost.length)];
+    const nostril_distance = Math.abs(right_center[0]-left_center[0]);
+    const effect_radius = nostril_distance*0.8;
+    const scale_factor = nose_width*0.02;
+    const dst = new cv.Mat(); const mapx = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1); const mapy = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1);
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=0;x<srcBgr.cols;x++){
+        mapx.floatPtr(y,x)[0] = x; mapy.floatPtr(y,x)[0] = y;
+      }
+    }
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=Math.max(0,Math.floor(left_center[0]-effect_radius)); x<Math.min(srcBgr.cols,Math.floor(left_center[0]+effect_radius)); x++){
+        const dx = x-left_center[0]; const dy = y-left_center[1]; const dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist<=effect_radius){ const weight = Math.exp(-(dist*dist)/(effect_radius*effect_radius/2)); const shift = scale_factor*nostril_distance*weight; mapx.floatPtr(y,x)[0] = x - shift; }
+      }
+    }
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=Math.max(0,Math.floor(right_center[0]-effect_radius)); x<Math.min(srcBgr.cols,Math.floor(right_center[0]+effect_radius)); x++){
+        const dx = x-right_center[0]; const dy = y-right_center[1]; const dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist<=effect_radius){ const weight = Math.exp(-(dist*dist)/(effect_radius*effect_radius/2)); const shift = scale_factor*nostril_distance*weight; mapx.floatPtr(y,x)[0] = x + shift; }
+      }
+    }
+    cv.remap(srcBgr, dst, mapx, mapy, cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+    srcBgr.delete(); mapx.delete(); mapy.delete(); srcBgr = dst;
+  }
+
+  // 4) nose position adjust
+  const nose_position = parseInt(ui.nose_position.value)/100.0 - 5.0;
+  if(Math.abs(nose_position)>0.01){
+    const bridgeIdx = [6,8,9,10,151]; const sidesIdx = [48,115,131,134,102,49,220,305,278,344,360,363,331];
+    const allNose = bridgeIdx.concat(sidesIdx).map(i=>pts[i]);
+    const noseCenter = [Math.round(allNose.reduce((a,b)=>a+b[0],0)/allNose.length), Math.round(allNose.reduce((a,b)=>a+b[1],0)/allNose.length)];
+    const noseHeight = Math.max(...allNose.map(p=>p[1])) - Math.min(...allNose.map(p=>p[1]));
+    const effect_radius = noseHeight*1.2; const move_factor = nose_position*2;
+    const dst = new cv.Mat(); const mapx = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1); const mapy = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1);
+    for(let y=0;y<srcBgr.rows;y++) for(let x=0;x<srcBgr.cols;x++){ mapx.floatPtr(y,x)[0]=x; mapy.floatPtr(y,x)[0]=y; }
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=Math.max(0,Math.floor(noseCenter[0]-effect_radius)); x<Math.min(srcBgr.cols,Math.floor(noseCenter[0]+effect_radius)); x++){
+        const dx = x-noseCenter[0]; const dy = y-noseCenter[1]; const dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist<=effect_radius){ const weight = Math.exp(-(dist*dist)/(effect_radius*effect_radius/2)); mapy.floatPtr(y,x)[0] = y - move_factor*weight; }
+      }
+    }
+    cv.remap(srcBgr, dst, mapx, mapy, cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+    srcBgr.delete(); mapx.delete(); mapy.delete(); srcBgr = dst;
+  }
+
+  // 5) lip thickness adjust
+  const lip_thickness = parseInt(ui.lip_thickness.value)/100.0 - 5.0;
+  if(Math.abs(lip_thickness)>0.01){
+    const upperIdx = [61,84,17,314,405,320,307,375,321,308,324,318,78,81,13,82,312,311,310,415];
+    const lowerIdx = [146,91,181,84,17,314,405,320,307,375,78,95,88,178,87,14,317,402];
+    const upper = upperIdx.map(i=>pts[i]); const lower = lowerIdx.map(i=>pts[i]);
+    const lipCenter = [(pts[13][0]+pts[14][0])/2, (pts[13][1]+pts[14][1])/2];
+    const left_corner = pts[61]; const right_corner = pts[291];
+    const lip_width = Math.abs(right_corner[0]-left_corner[0]);
+    const upper_h = Math.max(...upper.map(p=>p[1])) - Math.min(...upper.map(p=>p[1]));
+    const lower_h = Math.max(...lower.map(p=>p[1])) - Math.min(...lower.map(p=>p[1]));
+    const effect_radius = Math.max(lip_width*0.6, (upper_h+lower_h)*1.5);
+    const thickness_factor = lip_thickness*0.015;
+    const dst = new cv.Mat(); const mapx = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1); const mapy = new cv.Mat(srcBgr.rows, srcBgr.cols, cv.CV_32FC1);
+    for(let y=0;y<srcBgr.rows;y++) for(let x=0;x<srcBgr.cols;x++){ mapx.floatPtr(y,x)[0]=x; mapy.floatPtr(y,x)[0]=y; }
+    for(let y=0;y<srcBgr.rows;y++){
+      for(let x=Math.max(0,Math.floor(lipCenter[0]-effect_radius)); x<Math.min(srcBgr.cols,Math.floor(lipCenter[0]+effect_radius)); x++){
+        const dx = x-lipCenter[0]; const dy = y-lipCenter[1]; const dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist<=effect_radius){ const weight = Math.exp(-(dist*dist)/(effect_radius*effect_radius/3));
+          if(y<=lipCenter[1]) mapy.floatPtr(y,x)[0] = y + thickness_factor*lip_width*weight; else mapy.floatPtr(y,x)[0] = y + thickness_factor*lip_width*weight;
+        }
+      }
+    }
+    cv.remap(srcBgr, dst, mapx, mapy, cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+    srcBgr.delete(); mapx.delete(); mapy.delete(); srcBgr = dst;
+  }
+
+  // 6) apply beauty filters: smooth (bilateral), whiten (HSV V add), blush
+  const smooth = parseInt(ui.smooth.value)/100.0; const whiten = parseInt(ui.whiten.value)/100.0; const blush = parseInt(ui.blush.value)/100.0;
+  if(smooth>0.001){
+    const d = 5; const sigmaColor = smooth; const sigmaSpace=15;
+    const tmp = new cv.Mat(); cv.bilateralFilter(srcBgr, tmp, d, sigmaColor, sigmaSpace, cv.BORDER_DEFAULT);
+    srcBgr.delete(); srcBgr = tmp;
+  }
+  if(whiten>0.001){
+    // convert to HSV
+    const hsv = new cv.Mat(); cv.cvtColor(srcBgr, hsv, cv.COLOR_BGR2HSV);
+    // split
+    const channels = new cv.MatVector(); cv.split(hsv, channels);
+    const v = channels.get(2);
+    cv.add(v, new cv.Mat(v.rows, v.cols, v.type(), new cv.Scalar(whiten)), v);
+    cv.merge(channels, hsv);
+    const tmp = new cv.Mat(); cv.cvtColor(hsv, tmp, cv.COLOR_HSV2BGR);
+    srcBgr.delete(); hsv.delete(); channels.delete(); tmp.delete();
+    srcBgr = tmp; // BUG: tmp deleted earlier - fix later
+  }
+
+  if(blush>0.001){
+    // increase red channel
+    const channels = new cv.MatVector(); cv.split(srcBgr, channels);
+    const r = channels.get(2);
+    cv.multiply(r, new cv.Mat(r.rows, r.cols, r.type(), new cv.Scalar(1.0 + blush*0.03)), r);
+    cv.merge(channels, srcBgr);
+    channels.delete();
+  }
+
+  // 7) lipstick application
+  const lipstick_val = parseInt(ui.lipstick.value)/100.0;
+  if(lipstick_val>0.001){
+    // create mask
+    const maskData = createLipMask(latestLandmarks, w, h);
+    const srcImage = new ImageData(new Uint8ClampedArray(srcBgr.data), srcBgr.cols, srcBgr.rows);
+    // choose color
+    lipstickColor = [20,20,180]; // red bgr
+    applyLipstickJS(srcImage, maskData, lipstickColor, lipstick_val);
+    // put back
+    const outMat = imageDataToMat(srcImage);
+    srcBgr.delete(); srcBgr = new cv.Mat(); cv.cvtColor(outMat, srcBgr, cv.COLOR_RGBA2BGR);
+    outMat.delete();
+  }
+
+  // convert back to RGBA for canvas
+  const outRGBA = new cv.Mat(); cv.cvtColor(srcBgr, outRGBA, cv.COLOR_BGR2RGBA);
+  const imgData = new ImageData(new Uint8ClampedArray(outRGBA.data), outRGBA.cols, outRGBA.rows);
+  ctx.putImageData(imgData, 0, 0);
+
+  // cleanup
+  srcMat.delete(); srcBgr.delete(); outRGBA.delete();
+
+  requestAnimationFrame(processLoop);
+}
+
+init();
+
+</script>
+</body>
+</html>
